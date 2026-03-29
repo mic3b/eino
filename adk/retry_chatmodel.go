@@ -264,7 +264,7 @@ func genErrWrapper(ctx context.Context, maxRetries, attempt int, isRetryAbleFunc
 	}
 }
 
-func consumeStreamForError(stream *schema.StreamReader[*schema.Message]) error {
+func consumeStreamForError[M any](stream *schema.StreamReader[M]) error {
 	defer stream.Close()
 	for {
 		_, err := stream.Recv()
@@ -292,16 +292,16 @@ type retryVerdict struct {
 // This is used inside the model wrapper chain, positioned between eventSenderModelWrapper
 // and stateModelWrapper, so that retry only affects the inner chain (event sending, user wrappers,
 // callback injection) without re-running state management (BeforeModelRewriteState/AfterModelRewriteState).
-type retryModelWrapper struct {
-	inner  model.BaseChatModel
+type typedRetryModelWrapper[M MessageType] struct {
+	inner  model.BaseModel[M]
 	config *ModelRetryConfig
 }
 
-func newRetryModelWrapper(inner model.BaseChatModel, config *ModelRetryConfig) *retryModelWrapper {
-	return &retryModelWrapper{inner: inner, config: config}
+func newTypedRetryModelWrapper[M MessageType](inner model.BaseModel[M], config *ModelRetryConfig) *typedRetryModelWrapper[M] {
+	return &typedRetryModelWrapper[M]{inner: inner, config: config}
 }
 
-func (r *retryModelWrapper) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+func (r *typedRetryModelWrapper[M]) Generate(ctx context.Context, input []M, opts ...model.Option) (M, error) {
 	if r.config.ShouldRetry != nil {
 		return r.generateWithShouldRetry(ctx, input, opts...)
 	}
@@ -325,9 +325,9 @@ func (r *retryModelWrapper) generateLegacy(ctx context.Context, input []*schema.
 			return out, nil
 		}
 
-		// Never retry interrupt errors (e.g. cancel safe-point interrupts).
 		if _, ok := compose.ExtractInterruptInfo(err); ok {
-			return nil, err
+			var zero M
+			return zero, err
 		}
 
 		if errors.Is(err, ErrStreamCanceled) {
@@ -335,7 +335,8 @@ func (r *retryModelWrapper) generateLegacy(ctx context.Context, input []*schema.
 		}
 
 		if !isRetryAble(ctx, err) {
-			return nil, err
+			var zero M
+			return zero, err
 		}
 
 		lastErr = err
@@ -346,7 +347,8 @@ func (r *retryModelWrapper) generateLegacy(ctx context.Context, input []*schema.
 		}
 	}
 
-	return nil, &RetryExhaustedError{LastErr: lastErr, TotalRetries: r.config.MaxRetries}
+	var zero M
+	return zero, &RetryExhaustedError{LastErr: lastErr, TotalRetries: r.config.MaxRetries}
 }
 
 func (r *retryModelWrapper) generateWithShouldRetry(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
@@ -671,8 +673,8 @@ func (r *retryModelWrapper) applyDecisionForRetry(currentInput *[]*schema.Messag
 	}
 }
 
-func (r *retryModelWrapper) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (
-	*schema.StreamReader[*schema.Message], error) {
+func (r *typedRetryModelWrapper[M]) Stream(ctx context.Context, input []M, opts ...model.Option) (
+	*schema.StreamReader[M], error) {
 
 	if r.config.ShouldRetry != nil {
 		return r.streamWithShouldRetry(ctx, input, opts...)
@@ -693,7 +695,7 @@ func (r *retryModelWrapper) streamLegacy(ctx context.Context, input []*schema.Me
 	}
 
 	defer func() {
-		_ = compose.ProcessState(ctx, func(_ context.Context, st *State) error {
+		_ = compose.ProcessState(ctx, func(_ context.Context, st *typedState[M]) error {
 			st.setRetryAttempt(0)
 			return nil
 		})
@@ -701,7 +703,7 @@ func (r *retryModelWrapper) streamLegacy(ctx context.Context, input []*schema.Me
 
 	var lastErr error
 	for attempt := 0; attempt <= r.config.MaxRetries; attempt++ {
-		_ = compose.ProcessState(ctx, func(_ context.Context, st *State) error {
+		_ = compose.ProcessState(ctx, func(_ context.Context, st *typedState[M]) error {
 			st.setRetryAttempt(attempt)
 			return nil
 		})
@@ -730,7 +732,7 @@ func (r *retryModelWrapper) streamLegacy(ctx context.Context, input []*schema.Me
 		checkCopy := copies[0]
 		returnCopy := copies[1]
 
-		streamErr := consumeStreamForError(checkCopy)
+		streamErr := consumeStreamForError[M](checkCopy)
 		if streamErr == nil {
 			return returnCopy, nil
 		}
