@@ -379,7 +379,7 @@ func (m *typedEventSenderModel[M]) buildStreamConvertOptions(ctx context.Context
 	var retryWrapper func(error) error
 	if m.modelRetryConfig != nil {
 		if m.modelRetryConfig.ShouldRetry != nil {
-			execCtx := getChatModelAgentExecCtx(ctx)
+			execCtx := getTypedChatModelAgentExecCtx[M](ctx)
 			signal := (*retryVerdictSignal)(nil)
 			if execCtx != nil {
 				signal = execCtx.retryVerdictSignal
@@ -881,7 +881,7 @@ func (w *typedStateModelWrapper[M]) Generate(ctx context.Context, input []M, opt
 	// PersistModifiedInputMessages, applyDecisionForRetry writes modified messages to State.
 	// We must pick up those changes before appending the model result.
 	if w.modelRetryConfig != nil && w.modelRetryConfig.ShouldRetry != nil {
-		_ = compose.ProcessState(ctx, func(_ context.Context, st *State) error {
+		_ = compose.ProcessState(ctx, func(_ context.Context, st *typedState[M]) error {
 			state.Messages = st.Messages
 			return nil
 		})
@@ -967,7 +967,7 @@ func (w *typedStateModelWrapper[M]) Stream(ctx context.Context, input []M, opts 
 
 	// Re-read State.Messages after Stream completes: same rationale as in Generate above.
 	if w.modelRetryConfig != nil && w.modelRetryConfig.ShouldRetry != nil {
-		_ = compose.ProcessState(ctx, func(_ context.Context, st *State) error {
+		_ = compose.ProcessState(ctx, func(_ context.Context, st *typedState[M]) error {
 			state.Messages = st.Messages
 			return nil
 		})
